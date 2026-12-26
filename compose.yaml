@@ -1,0 +1,48 @@
+# Prometheus and PromDraft on one machine. Read "Quick start" in README.md.
+# Copy .env.example to .env to change the paths.
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # PromDraft needs this to reload. It also lets everyone who reaches the
+      # port stop Prometheus, so the port below stays on this machine.
+      - --web.enable-lifecycle
+    ports:
+      - 127.0.0.1:9090:9090
+    volumes:
+      - ${PROMETHEUS_DIR:-./examples/prometheus}:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    # Prometheus resolves the scrape targets, so their names belong here.
+    extra_hosts: &hosts
+      - host.docker.internal:host-gateway
+      # - node1.internal:10.0.0.11
+    restart: unless-stopped
+
+  promdraft:
+    build: .
+    image: promdraft:local
+    # The user must be able to write PROMETHEUS_DIR.
+    user: ${PROMDRAFT_USER:-65534:65534}
+    environment:
+      # The path inside this container.
+      PROMDRAFT_CONFIG_FILE: /etc/prometheus/${PROMETHEUS_FILE:-prometheus.yml}
+      PROMDRAFT_PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+      PROMDRAFT_HOSTS: ${PROMDRAFT_HOSTS:-}
+    ports:
+      - 127.0.0.1:9099:9099
+    volumes:
+      # Mount the whole directory, not only prometheus.yml.
+      - ${PROMETHEUS_DIR:-./examples/prometheus}:/etc/prometheus
+      - promdraft-data:/data
+    extra_hosts: *hosts
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  promdraft-data:
