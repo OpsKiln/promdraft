@@ -60,6 +60,44 @@ func TestSplitRule(t *testing.T) {
 	c.want(404, "POST", "/api/rule/split", in)
 }
 
+func TestSplitRuleWithin(t *testing.T) {
+	e := newEnv(t)
+	e.write("rules/hosts.yml", cpuYAML)
+	c := e.as("editor")
+	in := m{"version": c.version(), "file": "rules/hosts.yml", "group": "hosts", "index": 0, "name": "HighCPU", "label": "service", "values": []string{"db"},
+		"within": m{"label": "zone", "values": []string{"prd"}},
+		"rule":   m{"expr": `avg by (instance) (cpu_used{zone="prd", service="db", env="prod"}) > 95`, "for": "10m", "labels": m{"severity": "critical"}}}
+	c.want(200, "POST", "/api/rule/split", in)
+	got := c.want(200, "GET", "/api/file?path=rules/hosts.yml", nil)["content"].(string)
+	want := strings.Replace(cpuYAML, `env="prod"}`, `service!="db", env="prod"}`, 1)
+	want = strings.Replace(want, "      - alert: Down", `      - alert: HighCPU
+        expr: avg by (instance) (cpu_used{zone!="prd", service="db", env="prod"}) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: CPU is high
+
+      - alert: HighCPU
+        expr: avg by (instance) (cpu_used{zone="prd", service="db", env="prod"}) > 95
+        for: 10m
+        labels:
+          severity: critical
+
+      - alert: Down`, 1)
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if _, _, raw := c.call("GET", "/api/review", nil); strings.Count(raw, `"type":"alert"`) != 3 || !strings.Contains(raw, `"removals":0`) {
+		t.Fatal(raw)
+	}
+	in["version"] = c.version()
+	for _, l := range []string{"", "service", "a b"} {
+		in["within"] = m{"label": l, "values": []string{"prd"}}
+		c.want(400, "POST", "/api/rule/split", in)
+	}
+}
+
 func TestScopeRule(t *testing.T) {
 	e := newEnv(t)
 	c := e.as("editor")
@@ -69,6 +107,12 @@ func TestScopeRule(t *testing.T) {
 	if out["live"] != false || fmt.Sprint(out["values"]) != "[prod]" || fmt.Sprint(out["labels"]) != "[env instance]" || out["rest"] != `cpu_used{env!="prod"} > 80` {
 		t.Fatal(out)
 	}
+	in["within"] = m{"label": "instance", "values": []string{"a"}}
+	out = c.want(200, "POST", "/api/rule/scope", in)
+	if out["kept"] != `cpu_used{instance!="a", env="prod"} > 80` || out["rest"] != `cpu_used{env!="prod"} > 80` {
+		t.Fatal(out)
+	}
+	delete(in, "within")
 	e.answer = func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		switch {

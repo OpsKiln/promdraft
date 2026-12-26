@@ -121,6 +121,18 @@ func TestInsertInTheMiddle(t *testing.T) {
 	eq(t, got, "rules:\n  # one\n  - alert: A\n    expr: y # why\n\n  - alert: A\n    expr: x\n\n  # two\n  - alert: B\n    expr: down\n")
 }
 
+func TestInsertTwoInTheMiddle(t *testing.T) {
+	src := "rules:\n  - alert: A\n    expr: a\n\n  # two\n  - alert: B\n    expr: b # why\n"
+	got := update(t, src, func(root *yaml.Node) {
+		rules := Get(root, "rules")
+		x, y := Copy(rules.Content[0]), Copy(rules.Content[0])
+		Set(x, "expr", Str("x"))
+		Set(y, "expr", Str("y"))
+		rules.Content = slices.Insert(rules.Content, 1, x, y)
+	})
+	eq(t, got, "rules:\n  - alert: A\n    expr: a\n\n  - alert: A\n    expr: x\n\n  - alert: A\n    expr: y\n\n  # two\n  - alert: B\n    expr: b # why\n")
+}
+
 func TestDeleteFirstJob(t *testing.T) {
 	got := update(t, doc, func(r *yaml.Node) {
 		s := Get(r, "scrape_configs")

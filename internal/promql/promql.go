@@ -68,12 +68,15 @@ func Split(src string, experimental bool) (Value, error) {
 	}
 }
 
-// Scoped is one alert that became two.
+// Scoped is one alert that became two, or three with Within.
 type Scoped struct {
 	Only string // The expression for the chosen label values.
 	Rest string // The expression for everything else.
-	// Selectors that got the label, for Only and for Rest.
-	OnlySelectors, RestSelectors []string
+	// Kept covers the chosen values outside the second label, such as the
+	// other environments of the same service. Empty without Within.
+	Kept string
+	// Selectors that got the label, for each expression.
+	OnlySelectors, RestSelectors, KeptSelectors []string
 }
 
 // ErrNoOverlap means that the rule never covered the chosen values.
@@ -111,6 +114,16 @@ func Scope(src, label string, values []string, experimental bool) (*Scoped, erro
 	}
 	out.Rest, out.RestSelectors, err = restrict(src, root, rest, label, value, experimental)
 	return out, err
+}
+
+// Within narrows Only to some values of a second label. A selector cannot say
+// "not both", so the part that falls out becomes an expression of its own.
+func (s *Scoped) Within(label string, values []string, experimental bool) (*Scoped, error) {
+	n, err := Scope(s.Only, label, values, experimental)
+	if err != nil {
+		return nil, err
+	}
+	return &Scoped{Only: n.Only, OnlySelectors: n.OnlySelectors, Kept: n.Rest, KeptSelectors: n.RestSelectors, Rest: s.Rest, RestSelectors: s.RestSelectors}, nil
 }
 
 // subjects returns the selectors that decide what an alert is about. The right

@@ -54,6 +54,38 @@ func TestScope(t *testing.T) {
 	}
 }
 
+func TestWithin(t *testing.T) {
+	s, err := Scope("a / b > 1", "service", []string{"A", "B"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.Within("env", []string{"prd"}, false)
+	if err != nil || w.Rest != s.Rest ||
+		w.Only != `a{env="prd", service=~"A|B"} / b{env="prd", service=~"A|B"} > 1` ||
+		w.Kept != `a{env!="prd", service=~"A|B"} / b{env!="prd", service=~"A|B"} > 1` {
+		t.Fatalf("%+v %v", w, err)
+	}
+	// Every pair of values belongs to exactly one of the three.
+	for _, service := range []string{"A", "B", "C", ""} {
+		for _, env := range []string{"prd", "uat", ""} {
+			n := 0
+			for _, src := range []string{w.Only, w.Kept, w.Rest} {
+				root, _ := Parse(src, false)
+				hit := true
+				for _, m := range subjects(root)[0].LabelMatchers {
+					hit = hit && m.Matches(map[string]string{"service": service, "env": env, "__name__": "a"}[m.Name])
+				}
+				if hit {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%q %q is in %d rules", service, env, n)
+			}
+		}
+	}
+}
+
 func TestDifferences(t *testing.T) {
 	d := Differences([]string{`x{m="i",s!="A"} > 1`, `x{m="i",s="A"} > 5`}, false)
 	if strings.Join(d[0], ",") != `s!="A"` || strings.Join(d[1], ",") != `s="A"` {

@@ -326,7 +326,7 @@ func (e *editor) sequence(cur, target *yaml.Node, limit int) error {
 		}
 		e.splice(at, at, indent(text, col-1))
 		return nil
-	case len(target.Content) > len(cur.Content) && p > 0 && p+1 < len(target.Content) && same(cur.Content[p], target.Content[p+1]):
+	case p > 0 && inserted(cur.Content, target.Content, p):
 		at := e.trim(starts[p-1], starts[p], col) // A new item goes right after the item before it.
 		text, err := encode(Seq(target.Content[p]))
 		if err != nil {
@@ -358,6 +358,18 @@ func (e *editor) sequence(cur, target *yaml.Node, limit int) error {
 	}
 	e.splice(starts[p], e.trim(starts[p], starts[p+1], col), indent(text, col-1))
 	return nil
+}
+
+// inserted tells whether target has new items at p, before the item that cur
+// has there. Without this the item that follows would be rewritten instead,
+// and its comments would end up on another item.
+func inserted(cur, target []*yaml.Node, p int) bool {
+	for k := p + 1; p < len(cur) && k <= p+len(target)-len(cur) && k < len(target); k++ {
+		if same(cur[p], target[k]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *editor) deleteKey(m *yaml.Node, i, end int) error {

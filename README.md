@@ -19,7 +19,7 @@ flowchart LR
 
 - **Scrape jobs.** One table for each job, with one row per target and one column per label. Filter, add, edit and remove targets without YAML.
 - **Alert and recording rules.** Add, edit and remove rules with a form.
-- **Another limit for some services or machines.** *Customize for…* splits an alert in two: the services you choose get their own limit, and all others keep the current rule. No target is counted twice or left out.
+- **Another limit for some services or machines.** *Customize for…* splits an alert in two: the services you choose get their own limit, and all others keep the current rule. You can limit the choice to one environment or zone, such as only `prd`. No series is checked twice or left out.
 - **Metrics while you write.** Search the metrics of your Prometheus, see the current values, and see how many series are past the limit before you save.
 - **YAML editor.** Every setting that has no form is still there, for all managed files.
 - **Checks with the Prometheus code.** The draft goes through the same parser that Prometheus uses, with warnings for risky changes.

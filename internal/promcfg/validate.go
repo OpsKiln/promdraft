@@ -91,6 +91,10 @@ func (v Validator) Validate(s *Snapshot) []Issue {
 							continue
 						}
 						key := r.Alert + "\x00" + r.Record + "\x00" + fmt.Sprint(r.Labels)
+						if r.Alert != "" {
+							// One alert often has several rules, each for other machines.
+							key += "\x00" + strings.TrimSpace(r.Expr)
+						}
 						if seen[key] {
 							add(name, "warning", 0, "rule %q in group %q has the same name and labels as another rule in this file", r.Alert+r.Record, g.Name)
 						}

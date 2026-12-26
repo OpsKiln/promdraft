@@ -125,29 +125,54 @@ func (s *Server) staticLabels(st *state) map[string][]string {
 	return out
 }
 
-type scopeInput struct {
-	Expr, Label string
-	Values      []string
+// target says which series get their own limit: some values of a label, and
+// optionally only where a second label has some values.
+type target struct {
+	Label  string
+	Values []string
+	Within struct {
+		Label  string
+		Values []string
+	}
 }
 
-func (in *scopeInput) check() error {
-	if len(in.Expr) > 20_000 || len(in.Values) > 200 {
+func (t *target) check(expr string) error {
+	if len(expr) > 20_000 || len(t.Values) > 200 || len(t.Within.Values) > 200 {
 		return bad("the rule or the list of values is too long")
 	}
-	if in.Label != "" && (!labelName.MatchString(in.Label) || strings.HasPrefix(in.Label, "__")) {
-		return bad("this is not a label name")
+	for _, l := range []string{t.Label, t.Within.Label} {
+		if l != "" && (!labelName.MatchString(l) || strings.HasPrefix(l, "__")) {
+			return bad("this is not a label name")
+		}
+	}
+	if len(t.Within.Values) > 0 && (t.Within.Label == "" || t.Within.Label == t.Label) {
+		return bad("choose two different labels")
 	}
 	return nil
 }
 
+func (s *Server) scope(expr string, t *target) (*promql.Scoped, error) {
+	out, err := promql.Scope(expr, t.Label, t.Values, s.cfg.ExperimentalPromQL)
+	if err == nil && len(t.Within.Values) > 0 {
+		out, err = out.Within(t.Within.Label, t.Within.Values, s.cfg.ExperimentalPromQL)
+	}
+	if err != nil {
+		return nil, fail(http.StatusUnprocessableEntity, err.Error())
+	}
+	return out, nil
+}
+
 // scopeRule prepares a separate setting: which labels and values exist, what
-// both rules will look like, and whether they really divide the series.
+// the rules will look like, and whether they really divide the series.
 func (s *Server) scopeRule(r *request) (any, error) {
-	var in scopeInput
+	var in struct {
+		Expr string
+		target
+	}
 	if err := r.decode(&in); err != nil {
 		return nil, err
 	}
-	if err := in.check(); err != nil {
+	if err := in.check(in.Expr); err != nil {
 		return nil, err
 	}
 	st, err := s.load()
@@ -170,19 +195,19 @@ func (s *Server) scopeRule(r *request) (any, error) {
 	if !slices.Contains(labels, "instance") {
 		labels = append(labels, "instance")
 	}
-	values := slices.Clone(static[in.Label])
-	out := map[string]any{"live": false, "labels": labels, "values": values}
+	values, within := slices.Clone(static[in.Label]), slices.Clone(static[in.Within.Label])
+	out := map[string]any{"live": false, "labels": labels}
 
 	var scoped *promql.Scoped
 	if in.Label != "" && len(in.Values) > 0 {
-		if scoped, err = promql.Scope(in.Expr, in.Label, in.Values, s.cfg.ExperimentalPromQL); err != nil {
-			return nil, fail(http.StatusUnprocessableEntity, err.Error())
+		if scoped, err = s.scope(in.Expr, &in.target); err != nil {
+			return nil, err
 		}
 		v, err := promql.Split(scoped.Only, s.cfg.ExperimentalPromQL)
 		if err != nil {
 			return nil, err
 		}
-		out["value"], out["rest"] = v, scoped.Rest
+		out["value"], out["rest"], out["kept"] = v, scoped.Rest, scoped.Kept
 	}
 	// Prometheus knows more labels and values than the file. Without an answer
 	// the form still works with those of the file.
@@ -217,7 +242,24 @@ func (s *Server) scopeRule(r *request) (any, error) {
 			if len(names) > 0 {
 				values = found
 			}
-			out["values"] = values
+		}
+		if in.Within.Label != "" {
+			// Only offer values that the chosen services really have.
+			of := selectors
+			if in.Label != "" && len(in.Values) > 0 {
+				chosen, err := promql.Scope(in.Expr, in.Label, in.Values, s.cfg.ExperimentalPromQL)
+				if err != nil {
+					return err
+				}
+				of = chosen.OnlySelectors
+			}
+			found, err := s.prom.LabelValues(ctx, in.Within.Label, of)
+			if err != nil {
+				return err
+			}
+			if len(names) > 0 {
+				within = found
+			}
 		}
 		if scoped != nil {
 			series, shared := -1, 0
@@ -229,13 +271,17 @@ func (s *Server) scopeRule(r *request) (any, error) {
 				if series < 0 || n < series {
 					series = n
 				}
-				if in.Label != "instance" {
-					n, err := s.prom.Number(ctx, fmt.Sprintf("count(count by (instance) (%s) and count by (instance) (%s))", sel, scoped.RestSelectors[i]))
-					if err != nil {
-						return err
-					}
-					shared = max(shared, n)
+				if in.Label == "instance" || (in.Within.Label == "instance" && len(in.Within.Values) > 0) {
+					continue
 				}
+				others := "count by (instance) (" + scoped.RestSelectors[i] + ")"
+				if scoped.Kept != "" {
+					others += " or count by (instance) (" + scoped.KeptSelectors[i] + ")"
+				}
+				if n, err = s.prom.Number(ctx, fmt.Sprintf("count(count by (instance) (%s) and (%s))", sel, others)); err != nil {
+					return err
+				}
+				shared = max(shared, n)
 			}
 			out["series"], out["shared"] = series, shared
 		}
@@ -243,23 +289,26 @@ func (s *Server) scopeRule(r *request) (any, error) {
 		return nil
 	})
 	slices.Sort(values)
+	slices.Sort(within)
+	out["values"], out["within"] = values, within
 	return out, nil
 }
 
 // splitRule adds a rule for some label values and takes them out of the
-// original rule, so that no series is checked twice.
+// original rule, so that no series is checked twice. With a second label, the
+// part of these values that is not chosen keeps the old limit in a third rule.
 func (s *Server) splitRule(r *request) (any, error) {
 	var in struct {
-		Version                  int64
-		File, Group, Name, Label string
-		Index                    int
-		Values                   []string
-		Rule                     rule
+		Version           int64
+		File, Group, Name string
+		Index             int
+		Rule              rule
+		target
 	}
 	if err := r.decode(&in); err != nil {
 		return nil, err
 	}
-	if err := (&scopeInput{in.Rule.Expr, in.Label, in.Values}).check(); err != nil {
+	if err := in.check(in.Rule.Expr); err != nil {
 		return nil, err
 	}
 	if in.Label == "" || in.Rule.Expr == "" {
@@ -279,15 +328,21 @@ func (s *Server) splitRule(r *request) (any, error) {
 			return store.ErrNotFound
 		}
 		base := rules.Content[in.Index]
-		scoped, err := promql.Scope(scalar(base, "expr"), in.Label, in.Values, s.cfg.ExperimentalPromQL)
+		scoped, err := s.scope(scalar(base, "expr"), &in.target)
 		if err != nil {
-			return fail(http.StatusUnprocessableEntity, err.Error())
+			return err
+		}
+		add := []*yaml.Node{}
+		if scoped.Kept != "" {
+			kept := yamledit.Copy(base)
+			setText(kept, "expr", scoped.Kept)
+			add = append(add, kept)
 		}
 		n := yamledit.Copy(base)
 		in.Rule.Type, in.Rule.Name = "alert", in.Name
 		fillRule(n, in.Rule)
 		setText(base, "expr", scoped.Rest)
-		rules.Content = slices.Insert(rules.Content, in.Index+1, n)
+		rules.Content = slices.Insert(rules.Content, in.Index+1, append(add, n)...)
 		return nil
 	})
 }

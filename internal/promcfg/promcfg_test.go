@@ -109,6 +109,23 @@ func TestValidateFindsProblems(t *testing.T) {
 	}
 }
 
+func TestValidateDuplicateRules(t *testing.T) {
+	for rules, want := range map[string]int{
+		"{alert: X, expr: 'up{a=\"1\"} == 0'}, {alert: X, expr: 'up{a!=\"1\"} == 0'}": 0,
+		"{alert: X, expr: up == 0}, {alert: X, expr: up == 0}":                        1,
+		"{record: 'a:b', expr: up}, {record: 'a:b', expr: down}":                      1,
+	} {
+		d := setup(t, map[string]string{"prometheus.yml": "rule_files: [r.yml]\n", "r.yml": "groups: [{name: a, rules: [" + rules + "]}]\n"})
+		s, err := d.Load(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issues := (Validator{}).Validate(s); len(issues) != want {
+			t.Errorf("%s: %+v", rules, issues)
+		}
+	}
+}
+
 func btoi(b bool) int {
 	if b {
 		return 1
